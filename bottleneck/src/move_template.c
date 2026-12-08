@@ -20,7 +20,7 @@
 /* macros ---------------------------------------------------------------- */
 
 #define INIT(dtype) \
-    PyObject *y = PyArray_EMPTY(PyArray_NDIM(a), PyArray_SHAPE(a), dtype, 0); \
+    PyObject *y = bn_new_move_output(a, dtype); \
     if (y == NULL) return NULL; \
     iter2 it; \
     init_iter2(&it, a, y, axis);
@@ -87,7 +87,7 @@ MOVE(move_sum, DTYPE0) {
                 asum += ai;
                 count += 1;
             }
-            YI(DTYPE0) = BN_NAN;
+            BN_YI(DTYPE0, BN_NAN);
         }
         WHILE1 {
             ai = AI(DTYPE0);
@@ -95,7 +95,7 @@ MOVE(move_sum, DTYPE0) {
                 asum += ai;
                 count += 1;
             }
-            YI(DTYPE0) = count >= min_count ? asum : BN_NAN;
+            BN_YI(DTYPE0, count >= min_count ? asum : BN_NAN);
         }
         WHILE2 {
             ai = AI(DTYPE0);
@@ -113,7 +113,7 @@ MOVE(move_sum, DTYPE0) {
                     count--;
                 }
             }
-            YI(DTYPE0) = count >= min_count ? asum : BN_NAN;
+            BN_YI(DTYPE0, count >= min_count ? asum : BN_NAN);
         }
         NEXT2
     }
@@ -132,15 +132,15 @@ MOVE(move_sum, DTYPE0) {
         asum = 0;
         WHILE0 {
             asum += AI(DTYPE0);
-            YI(DTYPE1) = BN_NAN;
+            BN_YI(DTYPE1, BN_NAN);
         }
         WHILE1 {
             asum += AI(DTYPE0);
-            YI(DTYPE1) = asum;
+            BN_YI(DTYPE1, asum);
         }
         WHILE2 {
             asum += AI(DTYPE0) - AOLD(DTYPE0);
-            YI(DTYPE1) = asum;
+            BN_YI(DTYPE1, asum);
         }
         NEXT2
     }
@@ -169,7 +169,7 @@ MOVE(move_mean, DTYPE0) {
                 asum += ai;
                 count += 1;
             }
-            YI(DTYPE0) = BN_NAN;
+            BN_YI(DTYPE0, BN_NAN);
         }
         WHILE1 {
             ai = AI(DTYPE0);
@@ -177,14 +177,14 @@ MOVE(move_mean, DTYPE0) {
                 asum += ai;
                 count += 1;
             }
-            YI(DTYPE0) = count >= min_count ? asum / count : BN_NAN;
+            BN_YI(DTYPE0, count >= min_count ? asum / count : BN_NAN);
         }
         count_inv = 1.0 / count;
         /* Special case for window=1: just copy the input value to avoid
            floating-point errors from unnecessary arithmetic */
         if (window == 1) {
             WHILE2 {
-                YI(DTYPE0) = AI(DTYPE0);
+                BN_YI(DTYPE0, AI(DTYPE0));
             }
         } else {
             WHILE2 {
@@ -205,7 +205,7 @@ MOVE(move_mean, DTYPE0) {
                         count_inv = 1.0 / count;
                     }
                 }
-                YI(DTYPE0) = count >= min_count ? asum * count_inv : BN_NAN;
+                BN_YI(DTYPE0, count >= min_count ? asum * count_inv : BN_NAN);
             }
         }
         NEXT2
@@ -225,23 +225,22 @@ MOVE(move_mean, DTYPE0) {
         asum = 0;
         WHILE0 {
             asum += AI(DTYPE0);
-            YI(DTYPE1) = BN_NAN;
+            BN_YI(DTYPE1, BN_NAN);
         }
         WHILE1 {
             asum += AI(DTYPE0);
-            *(npy_DTYPE1*)(it.py + it.i * it.ystride) = (npy_DTYPE1)asum / (it.i + 1);
-            it.i++;
+            BN_YI(DTYPE1, (npy_DTYPE1)asum / (it.i + 1));
         }
         /* Special case for window=1: just copy the input value to avoid
            floating-point errors from unnecessary arithmetic */
         if (window == 1) {
             WHILE2 {
-                YI(DTYPE1) = (npy_DTYPE1)AI(DTYPE0);
+                BN_YI(DTYPE1, (npy_DTYPE1)AI(DTYPE0));
             }
         } else {
             WHILE2 {
                 asum += AI(DTYPE0) - AOLD(DTYPE0);
-                YI(DTYPE1) = (npy_DTYPE1)asum * window_inv;
+                BN_YI(DTYPE1, (npy_DTYPE1)asum * window_inv);
             }
         }
         NEXT2
@@ -275,7 +274,7 @@ MOVE(NAME, DTYPE0) {
                 amean += delta / count;
                 assqdm += delta * (ai - amean);
             }
-            YI(DTYPE0) = BN_NAN;
+            BN_YI(DTYPE0, BN_NAN);
         }
         WHILE1 {
             ai = AI(DTYPE0);
@@ -293,7 +292,7 @@ MOVE(NAME, DTYPE0) {
             } else {
                 yi = BN_NAN;
             }
-            YI(DTYPE0) = yi;
+            BN_YI(DTYPE0, yi);
         }
         count_inv = 1.0 / count;
         ddof_inv = 1.0 / (count - ddof);
@@ -338,7 +337,7 @@ MOVE(NAME, DTYPE0) {
             } else {
                 yi = BN_NAN;
             }
-            YI(DTYPE0) = yi;
+            BN_YI(DTYPE0, yi);
         }
         NEXT2
     }
@@ -361,7 +360,7 @@ MOVE(NAME, DTYPE0) {
             delta = ai - amean;
             amean += delta / (INDEX + 1);
             assqdm += delta * (ai - amean);
-            YI(DTYPE1) = BN_NAN;
+            BN_YI(DTYPE1, BN_NAN);
         }
         WHILE1 {
             ai = AI(DTYPE0);
@@ -369,7 +368,7 @@ MOVE(NAME, DTYPE0) {
             amean += delta / (INDEX + 1);
             assqdm += delta * (ai - amean);
             yi = FUNC(assqdm / (INDEX + 1 - ddof));
-            YI(DTYPE1) = yi;
+            BN_YI(DTYPE1, yi);
         }
         WHILE2 {
             ai = AI(DTYPE0);
@@ -382,7 +381,7 @@ MOVE(NAME, DTYPE0) {
             if (assqdm < 0) {
                 assqdm = 0;
             }
-            YI(DTYPE1) = FUNC(assqdm * winddof_inv);
+            BN_YI(DTYPE1, FUNC(assqdm * winddof_inv));
         }
         NEXT2
     }
@@ -422,7 +421,7 @@ MOVE_MAIN(NAME, 1)
         last->death = INDEX + window; \
     } \
     yi_tmp = yi; /* yi might contain i and YI contains i++ */ \
-    YI(dtype) = yi_tmp;
+    BN_YI(dtype, yi_tmp);
 
 #define MACRO_INT(a_dtype, y_dtype, yi, code) \
     ai = AI(a_dtype); \
@@ -442,7 +441,7 @@ MOVE_MAIN(NAME, 1)
         last->death = INDEX + window; \
     } \
     yi_tmp = yi; \
-    YI(y_dtype) = yi_tmp;
+    BN_YI(y_dtype, yi_tmp);
 /* repeat end */
 
 /* repeat = {
@@ -575,15 +574,15 @@ MOVE(move_median, DTYPE0) {
     WHILE {
         WHILE0 {
             ai = AI(DTYPE0);
-            YI(DTYPE0) = mm_update_init_nan(mm, ai);
+            BN_YI(DTYPE0, mm_update_init_nan(mm, ai));
         }
         WHILE1 {
             ai = AI(DTYPE0);
-            YI(DTYPE0) = mm_update_init_nan(mm, ai);
+            BN_YI(DTYPE0, mm_update_init_nan(mm, ai));
         }
         WHILE2 {
             ai = AI(DTYPE0);
-            YI(DTYPE0) = mm_update_nan(mm, ai);
+            BN_YI(DTYPE0, mm_update_nan(mm, ai));
         }
         mm_reset(mm);
         NEXT2
@@ -613,15 +612,15 @@ MOVE(move_median, DTYPE0) {
     WHILE {
         WHILE0 {
             ai = AI(DTYPE0);
-            YI(DTYPE1) = mm_update_init(mm, ai);
+            BN_YI(DTYPE1, mm_update_init(mm, ai));
         }
         WHILE1 {
             ai = AI(DTYPE0);
-            YI(DTYPE1) = mm_update_init(mm, ai);
+            BN_YI(DTYPE1, mm_update_init(mm, ai));
         }
         WHILE2 {
             ai = AI(DTYPE0);
-            YI(DTYPE1) = mm_update(mm, ai);
+            BN_YI(DTYPE1, mm_update(mm, ai));
         }
         mm_reset(mm);
         NEXT2
@@ -678,15 +677,15 @@ MOVE(move_rank, DTYPE0) {
     BN_BEGIN_ALLOW_THREADS
     WHILE {
         WHILE0 {
-            YI(DTYPE1) = BN_NAN;
+            BN_YI(DTYPE1, BN_NAN);
         }
         WHILE1 {
             MOVE_RANK(DTYPE0, DTYPE1, 0)
-            YI(DTYPE1) = r;
+            BN_YI(DTYPE1, r);
         }
         WHILE2 {
             MOVE_RANK(DTYPE0, DTYPE1, INDEX - window + 1)
-            YI(DTYPE1) = r;
+            BN_YI(DTYPE1, r);
         }
         NEXT2
     }
@@ -704,7 +703,7 @@ MOVE(move_rank, DTYPE0) {
     BN_BEGIN_ALLOW_THREADS
     WHILE {
         WHILE0 {
-            YI(DTYPE1) = BN_NAN;
+            BN_YI(DTYPE1, BN_NAN);
         }
         WHILE1 {
             ai = AI(DTYPE0);
@@ -728,7 +727,7 @@ MOVE(move_rank, DTYPE0) {
                 r = r / INDEX;
                 r = 2.0 * (r - 0.5);
             }
-            YI(DTYPE1) = r;
+            BN_YI(DTYPE1, r);
         }
         WHILE2 {
             ai = AI(DTYPE0);
@@ -749,7 +748,7 @@ MOVE(move_rank, DTYPE0) {
                 r = window_inv * (g + e - 1.0);
                 r = 2.0 * (r - 0.5);
             }
-            YI(DTYPE1) = r;
+            BN_YI(DTYPE1, r);
         }
         NEXT2
     }
@@ -934,11 +933,10 @@ mover(char *name,
         }
     }
 
-    /* check for byte swapped input array */
-    if (PyArray_ISBYTESWAPPED(a)) {
-        Py_DECREF((PyObject *)a);
-        return slow(name, args, kwds);
-    }
+    /* Byte-swapped (non-native byte order) arrays are handled directly by
+     * the C kernels: init_iter2 records the byte order and the AI/AX/A0/
+     * AOLD accessor macros swap each element on load.  Only unsupported
+     * dtypes fall through to the slow Python implementation below. */
 
     /* window */
     window = PyArray_PyIntAsInt(window_obj);

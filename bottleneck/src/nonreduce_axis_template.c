@@ -46,7 +46,11 @@ nonreducer_axis(char *name,
 
 /* partition ------------------------------------------------------------- */
 
-#define B(dtype, i) AX(dtype, i) /* used by PARTITION */
+/* PARTITION/WIRTH access the working copy of the input along the axis.  The
+ * copy may carry a non-native byte order, so go through the iterator's
+ * byte-order-aware accessors (reads decode, writes re-encode). */
+#define BN_PGET(dtype, i)    BN_GET(dtype, it.pa + (i) * it.astride)
+#define BN_PSET(dtype, i, v) BN_SET(dtype, it.pa + (i) * it.astride, v)
 
 /* dtype = [['float64'], ['float32'], ['int64'], ['int32']] */
 NRA(partition, DTYPE0) {
@@ -376,7 +380,7 @@ NRA(push, DTYPE0) {
                 index = INDEX;
             } else {
                 if (INDEX - index <= n_float) {
-                    AI(DTYPE0) = ai_last;
+                    BN_SET(DTYPE0, it.pa + it.i * it.astride, ai_last);
                 }
             }
         }
@@ -667,11 +671,10 @@ nonreducer_axis(char *name,
         }
     }
 
-    /* check for byte swapped input array */
-    if (PyArray_ISBYTESWAPPED(a)) {
-        Py_DECREF((PyObject *)a);
-        return slow(name, args, kwds);
-    }
+    /* Byte-swapped (non-native byte order) arrays are handled directly by
+     * the C kernels: the iterators record the byte order and the accessor
+     * macros swap each element on load/store.  Only unsupported dtypes fall
+     * through to the slow Python implementation below. */
 
     /* defend against the axis of negativity */
     if (axis_obj == NULL) {

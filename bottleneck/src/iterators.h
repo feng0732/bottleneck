@@ -3,12 +3,131 @@
 #ifndef ITERATORS_H_
 #define ITERATORS_H_
 
+#include <string.h>
 #include <numpy/arrayobject.h>
 
 /*
    Bottleneck iterators are based on ideas from NumPy's PyArray_IterAllButAxis
    and PyArray_ITER_NEXT.
 */
+
+/* Byte order aware element access ---------------------------------------
+
+   The C kernels below dereference typed pointers directly, which only
+   interprets data correctly for the native byte order.  Arrays with a
+   non-native byte order (e.g. dtype '>f8' on a little-endian machine) used
+   to be routed to the slow Python implementation.  The accessors below
+   transparently byte-swap each element when the iterator was initialized
+   over a byte-swapped array, so the exact same kernels run at near-native
+   speed and produce bit-identical results.  Loads use memcpy so that
+   unaligned/strided addresses are safe; stores re-encode the value in the
+   array's own byte order, which keeps in-place operations (replace, push,
+   partition) working on the original byte-swapped array.
+*/
+
+#if defined(__GNUC__) || defined(__clang__)
+#define BN_BSWAP16(x) __builtin_bswap16(x)
+#define BN_BSWAP32(x) __builtin_bswap32(x)
+#define BN_BSWAP64(x) __builtin_bswap64(x)
+#else
+static inline npy_uint16 BN_BSWAP16(npy_uint16 x)
+{
+    return (npy_uint16)(((x & 0x00ffU) << 8) | ((x & 0xff00U) >> 8));
+}
+static inline npy_uint32 BN_BSWAP32(npy_uint32 x)
+{
+    return ((x & 0x000000ffU) << 24) | ((x & 0x0000ff00U) << 8) |
+           ((x & 0x00ff0000U) >> 8) | ((x & 0xff000000U) >> 24);
+}
+static inline npy_uint64 BN_BSWAP64(npy_uint64 x)
+{
+    return ((x & 0x00000000000000ffULL) << 56) |
+           ((x & 0x000000000000ff00ULL) << 40) |
+           ((x & 0x0000000000ff0000ULL) << 24) |
+           ((x & 0x00000000ff000000ULL) << 8) |
+           ((x & 0x000000ff00000000ULL) >> 8) |
+           ((x & 0x0000ff0000000000ULL) >> 24) |
+           ((x & 0x00ff000000000000ULL) >> 40) |
+           ((x & 0xff00000000000000ULL) >> 56);
+}
+#endif
+
+#define BN_DEFINE_GETTER(NAME, CTYPE, UTYPE, BSWAP)                          \
+static inline CTYPE bn_get_##NAME(const char *p, int swapped)               \
+{                                                                           \
+    UTYPE bits;                                                             \
+    memcpy(&bits, p, sizeof(bits));                                         \
+    if (swapped) {                                                          \
+        bits = (UTYPE)BSWAP((UTYPE)bits);                                   \
+    }                                                                       \
+    CTYPE value;                                                            \
+    memcpy(&value, &bits, sizeof(value));                                   \
+    return value;                                                           \
+}
+
+#define BN_DEFINE_SETTER(NAME, CTYPE, UTYPE, BSWAP)                          \
+static inline void bn_set_##NAME(char *p, CTYPE value, int swapped)         \
+{                                                                           \
+    UTYPE bits;                                                             \
+    memcpy(&bits, &value, sizeof(bits));                                     \
+    if (swapped) {                                                          \
+        bits = (UTYPE)BSWAP((UTYPE)bits);                                   \
+    }                                                                       \
+    memcpy(p, &bits, sizeof(bits));                                          \
+}
+
+BN_DEFINE_GETTER(float64, npy_float64, npy_uint64, BN_BSWAP64)
+BN_DEFINE_SETTER(float64, npy_float64, npy_uint64, BN_BSWAP64)
+BN_DEFINE_GETTER(float32, npy_float32, npy_uint32, BN_BSWAP32)
+BN_DEFINE_SETTER(float32, npy_float32, npy_uint32, BN_BSWAP32)
+BN_DEFINE_GETTER(int64, npy_int64, npy_uint64, BN_BSWAP64)
+BN_DEFINE_SETTER(int64, npy_int64, npy_uint64, BN_BSWAP64)
+BN_DEFINE_GETTER(int32, npy_int32, npy_uint32, BN_BSWAP32)
+BN_DEFINE_SETTER(int32, npy_int32, npy_uint32, BN_BSWAP32)
+
+/* Read/write an element of the iterator's input array.  The `dtype` token is
+ * one of float64, float32, int64, int32 and the iterator is always named
+ * `it`. */
+#define BN_GET(dtype, ptr)   bn_get_##dtype((const char *)(ptr), it.swap)
+#define BN_SET(dtype, ptr, v) bn_set_##dtype((char *)(ptr), (npy_##dtype)(v), it.swap)
+
+/* Write an element of the iter2 output array, honouring the output's own
+ * byte order (move kernels may return a byte-swapped dtype matching the
+ * input, e.g. >f4 -> >f4). */
+#define BN_OSSET(dtype, ptr, v) bn_set_##dtype((char *)(ptr), (npy_##dtype)(v), it.oswap)
+
+/* Statement-form replacement for the old `YI(dtype) = value;` lvalue macro.
+ * Stores `value` at the current output index and advances `it.i`, which is
+ * also the loop progression used by the move window loops.  Evaluating the
+ * value before the increment makes the sequencing explicit (the old macro
+ * triggered -Wsequence-point when the RHS read `it.i`). */
+#define BN_YI(dtype, value) \
+    do { \
+        BN_OSSET(dtype, it.py + it.i * it.ystride, (value)); \
+        it.i++; \
+    } while (0)
+
+/* Allocate a move-window output.  Normally this is a native-byte-order array
+ * of `type_num` (identical to PyArray_EMPTY).  When the input is byte-swapped
+ * and the output type is the same numeric type as the input (the floating
+ * point move kernels, including move_argmin/move_argmax which store indices
+ * as floats), preserve the input dtype descriptor (and hence byte order),
+ * matching the bottleneck.slow reference which uses np.empty_like.  Integer
+ * inputs always produce native float64 outputs and take the PyArray_EMPTY
+ * path. */
+static inline PyObject *
+bn_new_move_output(PyArrayObject *a, int type_num)
+{
+    if (PyArray_ISBYTESWAPPED(a) && PyArray_TYPE(a) == type_num) {
+        PyArray_Descr *d = PyArray_DESCR(a);
+        Py_INCREF(d);
+        /* PyArray_NewFromDescr steals the descriptor reference. */
+        return PyArray_NewFromDescr(&PyArray_Type, d,
+                                     PyArray_NDIM(a), PyArray_SHAPE(a),
+                                     NULL, NULL, 0, NULL);
+    }
+    return PyArray_EMPTY(PyArray_NDIM(a), PyArray_SHAPE(a), type_num, 0);
+}
 
 /* one input array ------------------------------------------------------- */
 
@@ -27,6 +146,7 @@ struct _iter {
     npy_intp   astrides[NPY_MAXDIMS]; /* a.strides, a.strides[axis] removed */
     npy_intp   shape[NPY_MAXDIMS];    /* a.shape, a.shape[axis] removed */
     char       *pa;     /* pointer to data corresponding to indices */
+    int        swap;    /* input array uses a non-native byte order */
     PyArrayObject *a_ravel; /* NULL or pointer to ravelled input array */
 };
 typedef struct _iter iter;
@@ -44,6 +164,7 @@ init_iter_one(iter *it, PyArrayObject *a, int axis)
     it->its = 0;
     it->nits = 1;
     it->pa = PyArray_BYTES(a);
+    it->swap = PyArray_ISBYTESWAPPED(a) ? 1 : 0;
 
     it->ndim_m2 = -1;
     it->length = 1;
@@ -173,6 +294,9 @@ init_iter_all(iter *it, PyArrayObject *a, int ravel, int anyorder)
 
     it->stride = it->astride / item_size;
     it->pa = PyArray_BYTES(a);
+    /* `a` may have been replaced by a ravelled view/copy above; its byte
+     * order is the same as the original input. */
+    it->swap = PyArray_ISBYTESWAPPED(a) ? 1 : 0;
 }
 
 #define NEXT \
@@ -206,6 +330,8 @@ struct _iter2 {
     npy_intp   shape[NPY_MAXDIMS];
     char       *pa;
     char       *py;
+    int        swap;   /* input array uses a non-native byte order */
+    int        oswap;  /* output array uses a non-native byte order */
 };
 typedef struct _iter2 iter2;
 
@@ -229,6 +355,8 @@ init_iter2(iter2 *it, PyArrayObject *a, PyObject *y, int axis)
     it->nits = 1;
     it->pa = PyArray_BYTES(a);
     it->py = PyArray_BYTES((PyArrayObject *)y);
+    it->swap = PyArray_ISBYTESWAPPED(a) ? 1 : 0;
+    it->oswap = PyArray_ISBYTESWAPPED((PyArrayObject *)y) ? 1 : 0;
 
     for (i = 0; i < ndim; i++) {
         if (i == axis) {
@@ -282,6 +410,7 @@ struct _iter3 {
     char       *pa;
     char       *py;
     char       *pz;
+    int        swap;
 };
 typedef struct _iter3 iter3;
 
@@ -308,6 +437,7 @@ init_iter3(iter3 *it, PyArrayObject *a, PyObject *y, PyObject *z, int axis)
     it->pa = PyArray_BYTES(a);
     it->py = PyArray_BYTES((PyArrayObject *)y);
     it->pz = PyArray_BYTES((PyArrayObject *)z);
+    it->swap = PyArray_ISBYTESWAPPED(a) ? 1 : 0;
 
     for (i = 0; i < ndim; i++) {
         if (i == axis) {
@@ -365,10 +495,16 @@ init_iter3(iter3 *it, PyArrayObject *a, PyObject *y, PyObject *z, int axis)
 
 #define  PA(dtype)      (npy_##dtype *)(it.pa)
 
-#define  A0(dtype)      *(npy_##dtype *)(it.pa)
-#define  AI(dtype)      *(npy_##dtype *)(it.pa + it.i * it.astride)
-#define  AX(dtype, x)   *(npy_##dtype *)(it.pa + (x) * it.astride)
-#define  AOLD(dtype)    *(npy_##dtype *)(it.pa + (it.i - window) * it.astride)
+/* Input element accessors.  These decode the element according to the
+ * iterator's byte-order flag; use BN_SET to write back through an input
+ * iterator (e.g. in-place replace/push/partition on a byte-swapped array).
+ * Move outputs are written with BN_YI (swap-aware, advances it.i); the
+ * remaining raw output macros (YX/YPP) target freshly allocated
+ * native-byte-order arrays (rank/argpartition outputs). */
+#define  A0(dtype)      BN_GET(dtype, it.pa)
+#define  AI(dtype)      BN_GET(dtype, it.pa + it.i * it.astride)
+#define  AX(dtype, x)   BN_GET(dtype, it.pa + (x) * it.astride)
+#define  AOLD(dtype)    BN_GET(dtype, it.pa + (it.i - window) * it.astride)
 
 #define  SI(pa)         pa[it.i * it.stride]
 

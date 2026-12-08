@@ -741,6 +741,11 @@ REDUCE_MAIN(ss, 0)
 
 #define B(dtype, i) buffer[i] /* used by PARTITION */
 
+/* The median/partition kernels sort a native in-memory `buffer`, so the
+ * PARTITION access seam is a plain typed buffer access. */
+#define BN_PGET(dtype, i)    B(dtype, i)
+#define BN_PSET(dtype, i, v) (B(dtype, i) = (v))
+
 #define EVEN_ODD(dtype, N) \
     if (N % 2 == 0) { \
         npy_##dtype amax = B(dtype, 0); \
@@ -1202,11 +1207,10 @@ reducer(char *name,
         }
     }
 
-    /* check for byte swapped input array */
-    if (PyArray_ISBYTESWAPPED(a)) {
-        Py_DECREF((PyObject *)a);
-        return slow(name, args, kwds);
-    }
+    /* Byte-swapped (non-native byte order) arrays are handled directly by
+     * the C kernels: the iterators record the byte order and the accessor
+     * macros swap each element on load.  Only unsupported dtypes fall
+     * through to the slow Python implementation below. */
 
     /* does user want to reduce over all axes? */
     if (axis_obj == Py_None) {

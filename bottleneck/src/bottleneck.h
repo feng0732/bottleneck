@@ -93,16 +93,16 @@ static inline float __bn_nanf(void)
 */
 
 #define WIRTH(dtype) \
-    x = B(dtype, k); \
+    x = BN_PGET(dtype, k); \
     i = l; \
     j = r; \
     do { \
-        while (B(dtype, i) < x) i++; \
-        while (x < B(dtype, j)) j--; \
+        while (BN_PGET(dtype, i) < x) i++; \
+        while (x < BN_PGET(dtype, j)) j--; \
         if (i <= j) { \
-            npy_##dtype atmp = B(dtype, i); \
-            B(dtype, i) = B(dtype, j); \
-            B(dtype, j) = atmp; \
+            npy_##dtype atmp = BN_PGET(dtype, i); \
+            BN_PSET(dtype, i, BN_PGET(dtype, j)); \
+            BN_PSET(dtype, j, atmp); \
             i++; \
             j--; \
         } \
@@ -112,30 +112,38 @@ static inline float __bn_nanf(void)
 
 /* partition ------------------------------------------------------------- */
 
+/*
+ * BN_PGET(dtype, i) / BN_PSET(dtype, i, v) provide the element access used
+ * by PARTITION.  Each translation unit that invokes PARTITION defines them:
+ * the median kernels partition a native local `buffer`, while the axis
+ * partition kernel partitions a (possibly byte-swapped) array through the
+ * iterator's byte-order-aware BN_GET/BN_SET accessors.
+ */
+
 #define PARTITION(dtype) \
     while (l < r) { \
         npy_##dtype x; \
-        npy_##dtype al = B(dtype, l); \
-        npy_##dtype ak = B(dtype, k); \
-        npy_##dtype ar = B(dtype, r); \
+        npy_##dtype al = BN_PGET(dtype, l); \
+        npy_##dtype ak = BN_PGET(dtype, k); \
+        npy_##dtype ar = BN_PGET(dtype, r); \
         if (al > ak) { \
             if (ak < ar) { \
                 if (al < ar) { \
-                    B(dtype, k) = al; \
-                    B(dtype, l) = ak; \
+                    BN_PSET(dtype, k, al); \
+                    BN_PSET(dtype, l, ak); \
                 } else { \
-                    B(dtype, k) = ar; \
-                    B(dtype, r) = ak; \
+                    BN_PSET(dtype, k, ar); \
+                    BN_PSET(dtype, r, ak); \
                 } \
             } \
         } else { \
             if (ak > ar) { \
                 if (al > ar) { \
-                    B(dtype, k) = al; \
-                    B(dtype, l) = ak; \
+                    BN_PSET(dtype, k, al); \
+                    BN_PSET(dtype, l, ak); \
                 } else { \
-                    B(dtype, k) = ar; \
-                    B(dtype, r) = ak; \
+                    BN_PSET(dtype, k, ar); \
+                    BN_PSET(dtype, r, ak); \
                 } \
             } \
         } \

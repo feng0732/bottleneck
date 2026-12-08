@@ -28,20 +28,25 @@ replace_DTYPE0(PyArrayObject *a, double old, double new) {
     BN_BEGIN_ALLOW_THREADS
     const npy_DTYPE0 oldf = (npy_DTYPE0)old;
     const npy_DTYPE0 newf = (npy_DTYPE0)new;
-    const npy_intp stride = it.stride;
     if (old == old) {
         WHILE {
-            npy_DTYPE0* array = PA(DTYPE0);
             FOR {
-                array[it.i * stride] = array[it.i * stride] == oldf ? newf : array[it.i * stride];
+                const char *p = it.pa + it.i * it.astride;
+                npy_DTYPE0 v = BN_GET(DTYPE0, p);
+                npy_DTYPE0 r = (v == oldf) ? newf : v;
+                BN_SET(DTYPE0, p, r);
             }
             NEXT
         }
     } else {
         WHILE {
-            npy_DTYPE0* array = PA(DTYPE0);
             FOR {
-                array[it.i * stride] = array[it.i * stride] != array[it.i * stride] ? newf : array[it.i * stride];
+                const char *p = it.pa + it.i * it.astride;
+                npy_DTYPE0 v = BN_GET(DTYPE0, p);
+                /* old is NaN: replace every NaN, matching the native path's
+                 * `array[i] != array[i]` test. */
+                npy_DTYPE0 r = (v != v) ? newf : v;
+                BN_SET(DTYPE0, p, r);
             }
             NEXT
         }
@@ -70,13 +75,14 @@ replace_DTYPE0(PyArrayObject *a, double old, double new) {
             return NULL;
         }
         BN_BEGIN_ALLOW_THREADS
-        const npy_intp stride = it.stride;
         WHILE {
-            npy_DTYPE0* array = (npy_DTYPE0 *)it.pa;
             npy_intp i;
             // clang has a large perf regression when using the FOR macro here
             for (i=0; i < it.length; i++) {
-                array[i * stride] = array[i * stride] == oldint ? newint : array[i * stride];
+                const char *p = it.pa + i * it.astride;
+                npy_DTYPE0 v = BN_GET(DTYPE0, p);
+                npy_DTYPE0 r = (v == oldint) ? newint : v;
+                BN_SET(DTYPE0, p, r);
             }
             NEXT
         }
@@ -223,11 +229,10 @@ nonreducer(char *name,
         }
     }
 
-    /* check for byte swapped input array */
-    if (PyArray_ISBYTESWAPPED(a)) {
-        Py_DECREF((PyObject *)a);
-        return slow(name, args, kwds);
-    }
+    /* Byte-swapped (non-native byte order) arrays are handled in place by
+     * the replace kernels through the iterator's byte-order-aware accessors;
+     * the original array is modified and returned.  Only unsupported dtypes
+     * fall through to the slow Python implementation below. */
 
     /* old */
     if (old_obj == NULL) {
